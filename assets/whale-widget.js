@@ -4695,7 +4695,7 @@ function apiCurrentModelName() {
 // 会超出气泡宽度撑成两行，所以这里给常用厂商一个固定缩写，其余按词首字母兜底。
 // v870：commandcode 的缩写从 CC 改为 CmdC，与面板/列表里的提供商标签统一。
 // 只影响 `{model_short}`，`{model}` 仍是完整名（面板、其它模块想用全名不受影响）。
-var API_SHORT_NAMES = { commandcode: 'CmdC', opencode_go: 'OG', opencode: 'OG', deepseek: 'DeepSeek' }
+var API_SHORT_NAMES = { commandcode: 'CmdC', opencode_go: 'OG', opencode: 'OG', deepseek: 'DeepSeek', deeprelay: 'DeepRelay' }
 function apiModelShortName(modelId) {
   var m = apiModelById(modelId)
   if (!m) return apiCurrentModelName()
@@ -7235,6 +7235,7 @@ function usageProviderTag(p) {
   if (!v) return ''
   if (v === 'commandcode' || v === 'command-code' || v.indexOf('cmdcode') >= 0) return 'CmdC'
   if (v.indexOf('opencode') >= 0) return 'OpenCode'
+  if (v.indexOf('deeprelay') >= 0 || v.indexOf('deep-relay') >= 0) return 'DeepRelay'
   if (v.indexOf('deepseek') >= 0) return 'DeepSeek'
   return raw
 }
@@ -8697,6 +8698,8 @@ var BUBBLE_DEFAULT_ITEMS = [
       {"type": "today", "tpl": "今日已用 {model_today}", "size": 3, "color": "#9fb0d9"},
       {"type": "text", "tpl": "{model_plan_win1}", "size": 1, "mt": 18},
       {"type": "text", "tpl": "{model_plan_win2}", "size": 1},
+      {"type": "text", "tpl": "{model_plan_win3}", "size": 1, "row": 2},
+      {"type": "text", "tpl": "{model_plan_win4}", "size": 1, "row": 2},
       {"type": "text", "tpl": "{model_plan_period}", "size": 1},
       {"type": "peak", "tpl": "{status}", "size": 1, "row": 4, "mt": 18, "peakStyle": "mini", "peakColor": "#ffffff", "offColor": "#ffffff", "peakBgRgb": "rouge", "offBgRgb": "bamboo", "bold": true, "fontFamily": "\"Microsoft YaHei\",sans-serif"},
       {"type": "peak", "tpl": "{countdown}", "size": 4, "row": 4, "peakStyle": "count", "bold": true, "italic": false, "ul": true, "peakColor": "#e0433f", "offColor": "#2fa24c"},
@@ -18030,10 +18033,12 @@ function apiPlanMoneyOf(modelId, win, part) {
     var spent = (w.spent === null || w.spent === undefined) ? null : Number(w.spent)
     var cap = (w.cap === null || w.cap === undefined) ? null : Number(w.cap)
     if (spent === null && cap === null) return null
-    if (part === 'spent') return spent === null ? null : apiFmtMoney(spent, cur)
-    if (part === 'cap') return cap === null ? null : apiFmtMoney(cap, cur)
-    if (spent !== null && cap !== null) return apiFmtMoney(spent, cur) + ' / ' + apiFmtMoney(cap, cur)
-    return spent !== null ? apiFmtMoney(spent, cur) : apiFmtMoney(cap, cur)
+    // v895：窗口单位是 token（DeepRelay 的加权 token 配额）时按 token 量格式化，不能当成美元
+    var fmtAbs = w.unit === 'tokens' ? apiFmtTokens : function (v) { return apiFmtMoney(v, cur) }
+    if (part === 'spent') return spent === null ? null : fmtAbs(spent)
+    if (part === 'cap') return cap === null ? null : fmtAbs(cap)
+    if (spent !== null && cap !== null) return fmtAbs(spent) + ' / ' + fmtAbs(cap)
+    return spent !== null ? fmtAbs(spent) : fmtAbs(cap)
   }
   if (win && win !== 'all') {
     for (var i = 0; i < list.length; i++) { if (list[i].key === win) return one(list[i]) }
@@ -18174,6 +18179,9 @@ function bubbleContentTokenMap(m) {
       // v805：按窗口拆行，气泡里一行一个窗口，不再被 `|` 串成一条长龙
       map['model_plan_win1'] = apiPlanWinLine(curId, 0) || '--'
       map['model_plan_win2'] = apiPlanWinLine(curId, 1) || ''
+      // v895：四个窗口的厂商（DeepRelay：月入/月出/周入/周出）需要第 3、4 个窗口占位符
+      map['model_plan_win3'] = apiPlanWinLine(curId, 2) || ''
+      map['model_plan_win4'] = apiPlanWinLine(curId, 3) || ''
       // v806：套餐整体剩余（订阅周期），取不到时是空串 ⇒ 出厂卡那一行自动隐藏
       map['model_plan_period'] = apiPlanPeriodText(curId) || ''
       map['model_plan_stale'] = apiPlanStaleText(curId)
@@ -18188,6 +18196,8 @@ function bubbleContentTokenMap(m) {
       map['model_plan_win'] = '--'
       map['model_plan_win1'] = '--'
       map['model_plan_win2'] = ''
+      map['model_plan_win3'] = ''
+      map['model_plan_win4'] = ''
       map['model_plan_period'] = ''
       map['model_plan_stale'] = ''
       map['model_plan_used'] = '--'
@@ -18297,6 +18307,8 @@ function bubbleTplHelpItems(m) {
   add('model_plan_win', '同上，但不带套餐档位（标题行已写档位时用这个，一行放得下）')
   add('model_plan_win1', '第一个额度窗口一行（如 `5h 2.9% · 1h25m`；无多窗口厂商时为整段摘要）')
   add('model_plan_win2', '第二个额度窗口一行（如 `周 8.1% · 5d4h`；只有一个窗口时为空）')
+  add('model_plan_win3', '第三个额度窗口一行（如 DeepRelay 的 `周入 12.3% · 5d4h`；只有两个窗口时为空）')
+  add('model_plan_win4', '第四个额度窗口一行（如 DeepRelay 的 `周出 5.6% · 5d4h`；少于四个窗口时为空）')
   add('model_plan_stale', '接口查询失败时的提示（有上次成功结果时显示红色「(本次查询失败)」，正常时为空）');
   add('model_plan_period', '套餐整体剩余时间（订阅周期；接口取不到时这一行不显示）')
   add('model_plan_used', '当前模型订阅额度已用%')
