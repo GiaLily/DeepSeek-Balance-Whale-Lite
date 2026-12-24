@@ -4735,6 +4735,23 @@ function apiCanAdjustBalance(model) {
 function apiTodayCur(m) {
   return String((m && (m.todayUsageCurrency || m.currency)) || 'CNY').toUpperCase() || 'CNY'
 }
+// v896：纯 token 计量的订阅额度厂商（DeepRelay）没有「今日花费」这个数 —— 气泡大数字显示
+//   订阅剩余 token，小字显示口径说明；既有厂商（DeepSeek/CmdC/OpenCode Go）完全不受影响。
+function apiModelIsTokenQuota(modelId) {
+  try {
+    var m = apiModelById(modelId)
+    if (!m) return false
+    var list = apiTemplates || []
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i] || {}
+      if (t.id !== m.provider) continue
+      var ws = (t.quota && t.quota.json && t.quota.json.windows) || []
+      for (var j = 0; j < ws.length; j++) if (ws[j] && ws[j].unit === 'tokens') return true
+    }
+    var pv = String(m.provider || '').toLowerCase()
+    return pv === 'deeprelay' || pv.indexOf('deeprelay') >= 0 || pv.indexOf('deep-relay') >= 0
+  } catch (err) { return false }
+}
 // 金额换算（只处理 CNY/USD；rate = 元/USD，取自该模型自定义单价里的汇率）
 function apiConvertMoney(v, fromCur, toCur, rate) {
   var n = Number(v)
@@ -4831,9 +4848,29 @@ function apiModelsFlushWaiters() {
 }
 // v812：模型数据刷新成功后，把**正在显示**的泡泡按最新数据重绘一次。
 //   渲染函数都是"读当前 apiModels 再画"的幂等写法，重绘不会推进队列或重置计时。
+// v896（点击卡顿）：气泡刚打开（入场动画的 ~0.6s 内：图形 opacity/transform 过渡 + 文字 .36s 延时淡入）
+//   期间不整泡重绘。apiModels 取数回来得很快（本机几十毫秒，刚好吧点击排的渲染挤掉）；
+//   此时重建全部行会打断入场过渡、造成掉帧/闪动。刚打开时只记下「有更新」，等入场结束或下次显示再重绘。
+var bubbleRepaintPending = false
+var bubbleRepaintTimer = null
+function bubbleRepaintDeferred() {
+  try { return bubbleShown && Date.now() - bubbleOpenedAt < 700 } catch (err) { return false }
+}
 function bubbleRepaintIfShown() {
   try {
     if (!bubbleShown || !bubbleScene || typeof bubbleScene.render !== 'function') return false
+    if (bubbleRepaintDeferred()) {
+      bubbleRepaintPending = true
+      if (!bubbleRepaintTimer) {
+        bubbleRepaintTimer = setTimeout(function () {
+          bubbleRepaintTimer = null
+          var pending = bubbleRepaintPending; bubbleRepaintPending = false
+          if (pending && bubbleShown) bubbleRepaintIfShown()
+        }, 760)
+      }
+      return false
+    }
+    bubbleRepaintPending = false
     bubbleScene.render()
     return true
   } catch (err) { return false }
@@ -5072,7 +5109,7 @@ function openApiModelPanel(modelId) {
     var status = document.createElement('div')
     status.className = 'dshwv-bubhint'
     status.style.margin = '4px 0 8px'
-    status.textContent = isNew ? '选择厂商模板 → 填 API key → 保存' : (m.error ? ('⚠ ' + m.error) : (m.balanceMode === 'events' ? ('余额 —（无接口·按会话事件）· 今日已用 ' + apiFmtMoney(m.todayUsage, apiTodayCur(m))) : ('余额 ' + apiFmtMoney(m.balance, m.currency) + ' · 今日已用 ' + apiFmtMoney(m.todayUsage, apiTodayCur(m)) + (apiUsageSourceLabel(m.usageSource) ? ('（' + apiUsageSourceLabel(m.usageSource) + '）') : ''))))
+    status.textContent = isNew ? '选择厂商模板 → 填 API key → 保存' : (apiModelIsTokenQuota(modelId) ? apiModelTokenQuotaStatus(modelId) + '（按厂商加权 token 计，不显示今日估算金额）' : (m.error ? ('⚠ ' + m.error) : (m.balanceMode === 'events' ? ('余额 —（无接口·按会话事件）· 今日已用 ' + apiFmtMoney(m.todayUsage, apiTodayCur(m))) : ('余额 ' + apiFmtMoney(m.balance, m.currency) + ' · 今日已用 ' + apiFmtMoney(m.todayUsage, apiTodayCur(m)) + (apiUsageSourceLabel(m.usageSource) ? ('（' + apiUsageSourceLabel(m.usageSource) + '）') : '')))))
     card.appendChild(status)
     // 名称 / 模板 / 币种
     card.appendChild(apiSec('基本信息'))
@@ -5639,14 +5676,19 @@ function buildUsageSettingsArea() {
     r.className = 'dshwv-audiorow'
     r.style.margin = '5px 0' // 与主菜单行距(.dshwv-menu-row 5px)一致
     // 名称列：固定宽度（70px），超出部分靠悬浮滚动查看
-    var n = mkScrollCell(am.builtin ? (am.name + '（内置）') : am.name, 'dshwv-usage-model', { flex: '0 0 70px', boxSizing: 'border-box' })
-    n.title = am.id + (am.keyRef ? ' · ' + am.keyRef : '')
+    // v896：自动条目的全名「DeepRelay（订阅）」放不进 70px 的名称列，列表里用短名；
+    //   完整名称 / 只读说明 / 四窗口余量在 title、查看卡片和点击气泡里。
+    var n = mkScrollCell(am.virtual ? 'DeepRelay' : (am.builtin ? (am.name + '（内置）') : am.name), 'dshwv-usage-model', { flex: '0 0 70px', boxSizing: 'border-box' })
+    n.title = am.id + (am.virtual ? ' · 自动识别（只读）' : '') + (am.keyRef ? ' · ' + am.keyRef : '')
     r.appendChild(n)
     // 内容列：占满剩余宽度，超出同样悬浮滚动
     var qOn = !!(am.quota && am.quota.on)
     var planOn = !!(am.planSupport && am.plan && am.plan.ok)
     var infoTxt = ''
-    if (am.error) infoTxt = '⚠ ' + am.error
+    // v896：token 计量的订阅厂商（DeepRelay）优先按 token 套餐展示 —— 它没有金钱余额接口，
+    //   不能把 am.error 或旧余额/事件文案（会显示成 ¥0）当作套餐状态。
+    if (apiModelIsTokenQuota(am.id)) infoTxt = apiModelTokenQuotaRowText(am.id)
+    else if (am.error) infoTxt = '⚠ ' + am.error
     else if (am.codex && am.codex.ok) infoTxt = apiCodexRowText(am)
     else if (planOn) {
       // v800：既有余额接口、又能拿到数值的厂商（Command Code 就是这种）→ **余额和额度一起给**。
@@ -5654,17 +5696,21 @@ function buildUsageSettingsArea() {
       var hasBalV = am.hasBalanceApi === true && am.balance !== null && am.balance !== undefined
       infoTxt = (hasBalV ? '余额 ' + apiFmtMoney(am.balance, am.currency) + ' · 额度 ' : '厂商额度 ') + apiPlanSummary(am.id)
     }
+    else if (am.plan && am.plan.ok === false && !am.plan.hide) infoTxt = '⚠ ' + (am.plan.error || '无法获取套餐余量')
     else if (qOn) infoTxt = '额度 ' + apiQuotaSummary(am.id)
     else if (am.balanceMode === 'events') infoTxt = '余额 —（无接口·按事件）· 今日 ' + apiFmtMoney(am.todayUsage, apiTodayCur(am))
     else infoTxt = apiFmtMoney(am.balance, am.currency) + ' · 今日 ' + apiFmtMoney(am.todayUsage, apiTodayCur(am))
     var info = mkScrollCell(infoTxt, 'dshwv-usage-hint', { flex: '1 1 auto', minWidth: '0', textAlign: 'right', paddingRight: '6px' })
-    info.title = infoTxt
+    // v896：DeepRelay 的列表行很窄（每行只有一个单元格），只给「档位 · 月入剩余」的短摘要，
+    //   完整四窗口与悬浮说明仍通过 title / 查看卡片 / 点击气泡给出（不把长串硬塞进 360px 面板）
+    info.title = apiModelIsTokenQuota(am.id) ? apiModelTokenQuotaStatus(am.id) : infoTxt
     r.appendChild(info)
     var btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'dshwv-roleimport'
-    btn.textContent = '设置'
-    btn.title = '该模型的提醒 / 预算 / 密钥与接口'
+    // v896：自动识别的 DeepRelay 条目是虚拟的（不在注册表里），设置入口只读；API key 请到真实模型里配
+    btn.textContent = am.virtual ? '查看' : '设置'
+    btn.title = am.virtual ? '自动识别的 DeepRelay 订阅：只读查看；要填写 / 更换 API key，请在「+ 添加模型」里添加 DeepRelay' : '该模型的提醒 / 预算 / 密钥与接口'
     btn.addEventListener('click', function (e) { e.stopPropagation(); openApiModelMenu(am.id) })
     r.appendChild(btn)
     usagePanel.appendChild(r)
@@ -5822,6 +5868,69 @@ function openApiModelMenu(modelId) {
     closeApiModelPanel()
     var m = apiModelById(modelId)
     if (!m) return
+    // v896：自动识别的 DeepRelay 订阅是只读虚拟条目 —— 不落盘、不能删；设置卡片只展示
+    //   四个加权 token 窗口的剩余量与重置时间，并说明去哪里配置 API key。
+    if (m.virtual) {
+      var vOverlay = document.createElement('div')
+      vOverlay.className = 'dshwv-usage-mask'
+      vOverlay.style.zIndex = '29000'
+      var vcard = document.createElement('div')
+      vcard.className = 'dshwv-usage-card'
+      vcard.style.width = 'min(430px,94vw)'
+      vcard.style.padding = '14px 16px'
+      vcard.style.boxSizing = 'border-box'
+      vcard.style.textAlign = 'left'
+      var vtitle = document.createElement('div')
+      vtitle.className = 'dshwv-bubtitle'
+      vtitle.textContent = m.name + ' · 自动识别'
+      vcard.appendChild(vtitle)
+      var vst = document.createElement('div')
+      vst.className = 'dshwv-bubhint'
+      vst.style.margin = '4px 0 8px'
+      vst.style.whiteSpace = 'normal'
+      vst.textContent = apiModelTokenQuotaStatus(modelId)
+      vcard.appendChild(vst)
+      var vlist = apiPlanWinList(modelId)
+      if (vlist) {
+        for (var vi = 0; vi < vlist.length; vi++) {
+          var vw = vlist[vi] || {}
+          if (!apiPlanWinIsToken(vw)) continue
+          var vr = document.createElement('div')
+          vr.className = 'dshwv-audiorow'
+          var vl = document.createElement('span')
+          vl.style.flex = '0 0 auto'
+          vl.textContent = String(vw.label || vw.key || '')
+          vr.appendChild(vl)
+          var vv = document.createElement('span')
+          vv.className = 'dshwv-usage-hint'
+          vv.style.flex = '1'
+          vv.style.textAlign = 'right'
+          vv.style.paddingRight = '6px'
+          var vms = apiPlanResetMs(vw.resetAt)
+          var vreset = vms !== null ? apiPlanCountdownShortText(vms) : ''
+          vv.textContent = '剩 ' + (apiPlanTokenRemainText(vw) || '--') + '（已用 ' + apiPlanPctText(vw.usedPct) + (vreset ? ' · ' + vreset + '后重置' : '') + '）'
+          vv.title = vv.textContent
+          vr.appendChild(vv)
+          vcard.appendChild(vr)
+        }
+      }
+      var vnote = document.createElement('div')
+      vnote.className = 'dshwv-bubhint'
+      vnote.style.margin = '8px 0'
+      vnote.style.whiteSpace = 'normal'
+      vnote.style.lineHeight = '1.6'
+      vnote.textContent = '这是根据会话里实际使用的模型自动显示的订阅额度，只读、不会写入模型列表。四个窗口是厂商按模型倍率折算的加权 token 上限，彼此不通用。要在本插件里修改 DeepRelay 的 API key，请点「+ 添加模型（自定义 API）」选择 DeepRelay（订阅）并填入密钥（凭据名 DEEPRELAY_API_KEY）；添加后这个自动条目会被你的模型取代。'
+      vcard.appendChild(vnote)
+      var vbtns = document.createElement('div')
+      vbtns.className = 'dshwv-bubbtns'
+      vbtns.appendChild(apiBtn('关闭', 'dshwv-bubbtn dshwv-bubbtn-ok', closeApiModelPanel))
+      vcard.appendChild(vbtns)
+      vOverlay.appendChild(vcard)
+      vOverlay.addEventListener('click', function (e) { if (e.target === vOverlay) closeApiModelPanel() })
+      dshwBodyAppend(vOverlay)
+      apiModelMaskEl = vOverlay
+      return
+    }
     var mask = document.createElement('div')
     mask.className = 'dshwv-usage-mask'
     mask.style.zIndex = '29000'
@@ -5838,7 +5947,8 @@ function openApiModelMenu(modelId) {
     var st = document.createElement('div')
     st.className = 'dshwv-bubhint'
     st.style.margin = '4px 0 8px'
-    if (m.error) st.textContent = '⚠ ' + m.error
+    if (apiModelIsTokenQuota(modelId)) st.textContent = m.error ? ('⚠ ' + m.error) : apiModelTokenQuotaStatus(modelId)
+    else if (m.error) st.textContent = '⚠ ' + m.error
     else if (m.balanceMode === 'events') st.textContent = '余额 —（该厂商无余额接口，按会话事件估算）· 今日已用 ' + apiFmtMoney(m.todayUsage, apiTodayCur(m))
     else st.textContent = '余额 ' + apiFmtMoney(m.balance, m.currency) + ' · 今日已用 ' + apiFmtMoney(m.todayUsage, apiTodayCur(m))
     card.appendChild(st)
@@ -8695,11 +8805,11 @@ var BUBBLE_DEFAULT_ITEMS = [
         "modules":  [
       {"type": "text", "text": "提供商：{model_short}", "size": 5, "bold": true, "nowrap": true},
       {"type": "balance", "tpl": "{model_balance}", "size": 15, "rgb": "indigo", "mt": 18},
-      {"type": "today", "tpl": "今日已用 {model_today}", "size": 3, "color": "#9fb0d9"},
+      {"type": "today", "tpl": "{model_today_line}", "size": 3, "color": "#9fb0d9"},
       {"type": "text", "tpl": "{model_plan_win1}", "size": 1, "mt": 18},
       {"type": "text", "tpl": "{model_plan_win2}", "size": 1},
-      {"type": "text", "tpl": "{model_plan_win3}", "size": 1, "row": 2},
-      {"type": "text", "tpl": "{model_plan_win4}", "size": 1, "row": 2},
+      {"type": "text", "tpl": "{model_plan_win3}", "size": 1},
+      {"type": "text", "tpl": "{model_plan_win4}", "size": 1},
       {"type": "text", "tpl": "{model_plan_period}", "size": 1},
       {"type": "peak", "tpl": "{status}", "size": 1, "row": 4, "mt": 18, "peakStyle": "mini", "peakColor": "#ffffff", "offColor": "#ffffff", "peakBgRgb": "rouge", "offBgRgb": "bamboo", "bold": true, "fontFamily": "\"Microsoft YaHei\",sans-serif"},
       {"type": "peak", "tpl": "{countdown}", "size": 4, "row": 4, "peakStyle": "count", "bold": true, "italic": false, "ul": true, "peakColor": "#e0433f", "offColor": "#2fa24c"},
@@ -14528,6 +14638,8 @@ try {
   setInterval(bubbleTtlSweep, 1000)
 } catch (err) {}
 var bubbleScene = null // { kind:'normal'|'random'|'cost', ttlMs }
+// v896：最近一次打开/切换气泡场景的时刻（ms），供入场动画期间的整泡重绘延后判断用
+var bubbleOpenedAt = 0
 var bubbleSeq = bubbleDefaultQueue() // 默认序列 = 与开发者线上生效一致(首次=余额,再次=随机语句);有配置后由 applyBubbleCfgSeq 覆盖
 var bubbleSeqIdx = 0 // 下一项下标(手动轮内推进)
 var bubbleRoundOn = false // 手动轮是否进行中(被消耗顶掉时保留, 结束后归零)
@@ -17508,6 +17620,7 @@ function sceneOpen(kind, renderFn, ttlMs) {
   // v812：把渲染函数一起存下来 —— 余额 / 今日已用这些数字来自「页面打开时拉的那一份模型数据」，
   //   数据刷新后要能原地重绘，否则气泡永远停在旧数字（用户看到"今日已用一直是 0"就是这么来的）。
   bubbleScene = { kind: kind, ttlMs: ttlMs || 0, render: renderFn }
+  bubbleOpenedAt = Date.now()
   bubbleShown = true
   costBubbleActive = (kind === 'cost')
   bubbleRandomActive = (kind === 'random')
@@ -17586,7 +17699,7 @@ function bubbleRenderRandom(lines) {
 function bubbleRenderCostMods(amount) {
   var lines = usageTurnCostLinesForProvider()
   var meta = lastTurnCostMeta || {}
-  // v869：Command Code 白名单外的模型本轮不显示金额 —— 连同「上一轮对话消耗:」标题一起收掉，
+  // v869/v896：本轮没有金额（非 DeepSeek 模型在订阅网关上不显示金额）—— 连同「上一轮对话消耗:」标题一起收掉，
   //   只保留输入 / 输出 / 缓存命中这几行本轮 token 信息。
   if (meta.showCost === false) {
     lines = lines.filter(function (m) {
@@ -17629,6 +17742,12 @@ function bubbleRenderCostMods(amount) {
   //   注意这行是运行时追加的，不写进用户可编辑的模板，改模板不会把它弄丢。
   if (meta.inclSub === true) {
     mods.push({ type: 'text', text: '（含子智能体）', size: 2, color: '#9fb0d9' })
+  }
+  // v896（用户要求）：所有供应商的 DeepSeek 模型，轮末花费都只按 DeepSeek 官方人民币价目与官方峰谷
+  //   （北京时间工作日 09–12、14–18 为峰，周末/法定节假日全谷）估算，不看各供应商自己的峰谷定价；
+  //   在费用右下角加一行小字说明口径（老宿主没有 officialPrice 字段 ⇒ 不显示）。
+  if (meta.officialPrice === true) {
+    mods.push({ type: 'text', text: '(按官方计价)', size: 1, color: '#9fb0d9', align: 'right' })
   }
   bubbleRenderModules(mods)
 }
@@ -17725,14 +17844,35 @@ function apiModelBalanceInfo(modelId) {
 function apiModelBalanceText(modelId) {
   var i = apiModelBalanceInfo(modelId)
   if (!i) return '--'
-  if (i.balance === null || i.balance === undefined) return '—'
+  if (i.balance === null || i.balance === undefined) {
+    // v896：没有金钱余额接口、但有 token 订阅额度的厂商（DeepRelay）：大数字显示
+    //   主窗口（月入）的剩余 token 量，单位取整数 M（四舍五入，如 16.1亿 → 1610M）；取不到才退回「—」，不显示 0。
+    var tr = apiPlanPrimaryRemainText(modelId)
+    if (tr !== null && tr !== '') return tr
+    return '—'
+  }
   return apiFmtMoney(i.balance, i.currency)
 }
 function apiModelTodayText(modelId) {
   var i = apiModelBalanceInfo(modelId)
   if (!i) return '--'
+  // v896：DeepRelay 的接口只给订阅周期 / 周的加权累计用量，没有「今日花费」；
+  //   它的今日已用不能拿本机估算或 0 冒充，如实显示「—」。
+  if (apiModelIsTokenQuota(modelId)) return '—'
   // 今日已用按它自己的币种显示（会话事件金额＝CNY，余额差＝厂商币种）
   return apiFmtMoney(i.today, i.todayCurrency || i.currency)
+}
+// v896：默认点击气泡的第三行。既有厂商逐字不变（仍是「今日已用 <金额>」）；
+//   token 订阅额度厂商改为说明大数字是什么（月入剩余 tokens + 档位）。
+function apiModelTodayLine(modelId) {
+  if (apiModelIsTokenQuota(modelId)) {
+    var p = apiPlanOf(modelId)
+    if (!p) return '订阅套餐余量读取中…'
+    if (!p.ok) return p.hide ? '—' : '无法获取订阅套餐余量'
+    var lvl = (p.ok && p.level) ? String(p.level) : ''
+    return '月入剩余 tokens' + (lvl ? ' · ' + lvl : '')
+  }
+  return '今日已用 ' + apiModelTodayText(modelId)
 }
 // —— 手动额度（订阅 / 资源包：厂商没有额度接口，总量与已用由用户在面板里填）——
 function apiQuotaOf(modelId) {
@@ -17971,6 +18111,125 @@ function apiPlanWinList(modelId) {
   var p = apiPlanOf(modelId)
   return (p && p.ok && p.windows && p.windows.length) ? p.windows : null
 }
+function apiPlanWinIsToken(w) { return !!(w && w.unit === 'tokens') }
+// 某窗口的剩余量：优先宿主下发的 remaining；老宿主没有该字段时用 cap - spent 兜底。
+//   两个数缺一个就算不出来 → null（调用方显示 --，不当成 0）。
+function apiPlanWinRemain(w) {
+  if (!w) return null
+  var r = (w.remaining === null || w.remaining === undefined || w.remaining === '') ? NaN : Number(w.remaining)
+  if (!isFinite(r)) {
+    var spent = (w.spent === null || w.spent === undefined || w.spent === '') ? NaN : Number(w.spent)
+    var cap = (w.cap === null || w.cap === undefined || w.cap === '') ? NaN : Number(w.cap)
+    r = (isFinite(spent) && isFinite(cap)) ? Math.max(0, cap - spent) : NaN
+  }
+  return isFinite(r) ? Math.max(0, r) : null
+}
+// 剩余 / 总额（都用 apiFmtTokens 的 亿/万 口径，如 17.54亿/25亿、6020万/6250万）
+function apiPlanTokenRemainText(w) {
+  var r = apiPlanWinRemain(w)
+  if (r === null) return ''
+  var cap = (w && w.cap !== null && w.cap !== undefined && w.cap !== '') ? Number(w.cap) : NaN
+  var a = apiFmtTokens(r)
+  return (isFinite(cap) && cap > 0) ? (a + '/' + apiFmtTokens(cap)) : a
+}
+// 气泡里一个 token 窗口的一行：`月入 剩17.54/25亿`（取不到剩余时如实 `剩--`）
+function apiPlanWinTokenText(w) {
+  var txt = apiPlanTokenRemainText(w)
+  return (w && w.label ? w.label + ' ' : '') + '剩' + (txt || '--')
+}
+// v896：点击气泡的月/周余量用紧凑的整数 M 显示（只显示余量，不带上限/已用%）。
+//   余量取不到时如实显示 `--`，不能凑成 0M。
+function apiPlanMText(w) {
+  var r = apiPlanWinRemain(w)
+  return r === null ? '--' : (Math.round(r / 1000000) + 'M')
+}
+// 一组（月 + 周）余量：`m · 1647M   w · 397M`；按月/周各自的 key 取，不把四个额度相加。
+function apiPlanTokenPairText(modelId, monthKey, weekKey) {
+  var list = apiPlanWinList(modelId) || []
+  var mw = null, ww = null
+  for (var i = 0; i < list.length; i++) {
+    var w = list[i]
+    if (!apiPlanWinIsToken(w)) continue
+    if (w.key === monthKey) mw = w
+    if (w.key === weekKey) ww = w
+  }
+  // 固定用不换行空格隔开列，避免 HTML 折叠普通空格后挤成一团
+  return 'm · ' + apiPlanMText(mw) + '\u00A0\u00A0\u00A0w · ' + apiPlanMText(ww)
+}
+function apiPlanTokenInputLine(modelId) {
+  return '输入\u00A0\u00A0\u00A0' + apiPlanTokenPairText(modelId, 'month_in', 'week_in')
+}
+function apiPlanTokenOutputLine(modelId) {
+  return '输出\u00A0\u00A0\u00A0' + apiPlanTokenPairText(modelId, 'month_out', 'week_out')
+}
+// 占位符 {plan_remain} / {plan_tokens} 的取值：按模块选的窗口给出剩余 token 文本；
+//   非 token 厂商（金额/百分比窗口）给 '--'；查询失败如实给「无法获取」。
+function apiPlanRemainText(modelId, win) {
+  var p = apiPlanOf(modelId)
+  if (!p) return '读取中…'
+  if (!p.ok) return p.hide ? '--' : '无法获取'
+  var list = apiPlanWinList(modelId)
+  if (!list) return '--'
+  function one(w) {
+    if (!apiPlanWinIsToken(w)) return '--'
+    return apiPlanTokenRemainText(w) || '--'
+  }
+  if (win && win !== 'all') {
+    for (var i = 0; i < list.length; i++) if (list[i].key === win) return one(list[i])
+    return '--'
+  }
+  var parts = []
+  for (var j = 0; j < list.length; j++) { if (apiPlanWinIsToken(list[j])) parts.push((list[j].label ? list[j].label + ' ' : '') + one(list[j])) }
+  return parts.length ? parts.join(' · ') : '--'
+}
+// 主窗口（月入）的剩余 token 文本，供点击气泡的大数字用；没有 token 窗口返回 null。
+//   v896（用户要求）：大数字也用紧凑的整数 M（与下方月/周小字同一口径），不再用「亿」等汉字单位。
+function apiPlanPrimaryRemainText(modelId) {
+  var list = apiPlanWinList(modelId)
+  if (!list) return null
+  for (var i = 0; i < list.length; i++) {
+    if (!apiPlanWinIsToken(list[i])) continue
+    var r = apiPlanWinRemain(list[i])
+    return r === null ? null : apiPlanMText(list[i])
+  }
+  return null
+}
+// DeepRelay 等 token 订阅厂商在面板 / 设置菜单里的状态行（不改动既有厂商的文案）
+//   v896：每个窗口的剩余量分别列出，**不把输入/输出或月/周相加** —— 它们是互不通用的
+//   独立配额（输入剩余不能当输出用），相加出来的「总余量」会误导。
+function apiPlanTokenRemainListText(modelId) {
+  var list = apiPlanWinList(modelId)
+  if (!list) return ''
+  var parts = []
+  for (var i = 0; i < list.length; i++) {
+    if (!apiPlanWinIsToken(list[i])) continue
+    parts.push(apiPlanWinTokenText(list[i]))
+  }
+  return parts.join(' · ')
+}
+function apiModelTokenQuotaStatus(modelId) {
+  var p = apiPlanOf(modelId)
+  if (!p) return '订阅套餐读取中…'
+  if (!p.ok) return '⚠ ' + (p.error || '无法获取套餐余量')
+  var s = (p.level ? String(p.level) + ' · ' : '') + (apiPlanTokenRemainListText(modelId) || '剩余 --')
+  var st = apiPlanStaleText(modelId)
+  if (st) s += ' ' + st
+  return s
+}
+// 列表行用的短摘要：档位 + 主窗口（月入）剩余；失败时给简短原因；读不到给 --，不凑数字。
+function apiModelTokenQuotaRowText(modelId) {
+  var p = apiPlanOf(modelId)
+  if (!p) return '读取中…'
+  if (!p.ok) return '⚠ ' + (p.error || '无法获取套餐余量')
+  var list = apiPlanWinList(modelId)
+  var primary = null
+  if (list) for (var i = 0; i < list.length; i++) { if (apiPlanWinIsToken(list[i])) { primary = list[i]; break } }
+  var r = primary ? apiPlanWinRemain(primary) : null
+  var s = (r === null ? '剩余 --' : ('月入剩 ' + apiFmtTokens(r)))
+  var st = apiPlanStaleText(modelId)
+  if (st) s += ' ' + st
+  return s
+}
 // 按窗口取「已用% / 剩余%」文本；非多窗口厂商返回 null（走原有单窗口逻辑）
 function apiPlanPctWinText(modelId, win, left) {
   var list = apiPlanWinList(modelId)
@@ -18119,9 +18378,23 @@ function apiPlanSummary(modelId, dropLevel) {
 // 交给调用方按窗口分模块，行高与对齐才可控。
 function apiPlanWinLine(modelId, idx) {
   var p = apiPlanOf(modelId)
-  if (!p) return '读取中…'
-  if (!p.ok) return p.hide ? '--' : (p.error || '读取失败')
+  if (!p) return idx === 0 ? '读取中…' : ''
+  if (!p.ok) {
+    // v896：查询失败 / 无法获取：只在第一行如实说「无法获取」，不把上一份旧快照的
+    //   过期数值继续当现值显示（套餐余量会变，过期值比一句如实提示更误导）。
+    if (idx !== 0) return ''
+    return p.hide ? '--' : ('无法获取套餐余量：' + (p.error || '读取失败'))
+  }
   if (!p.windows || !p.windows.length) return idx === 0 ? apiPlanSummary(modelId, true) : ''
+  // v896：DeepSeek Flash 订阅额度（DeepRelay）——点击气泡只留三行紧凑信息：
+  //   第 1 行「输入」的月/周余量、第 2 行「输出」的月/周余量（余量单位为整数 M）；
+  //   第 3 行套餐时间由 {model_plan_period} 输出。四个原始窗口不再逐窗铺开，也不再显示上限与已用%。
+  //   既有厂商（CmdC 金额窗口 / OpenCode Go 百分比窗口）保持原样。
+  if (apiModelIsTokenQuota(modelId)) {
+    if (idx === 0) return apiPlanTokenInputLine(modelId)
+    if (idx === 1) return apiPlanTokenOutputLine(modelId)
+    return ''
+  }
   var w = p.windows[idx]
   if (!w) return ''
   var seg = w.label ? (w.label + ' ') : ''
@@ -18149,6 +18422,8 @@ function apiPlanWinLine(modelId, idx) {
   var ms = apiPlanResetMs(p.periodEnd)
   if (ms === null) return ''
   if (ms - Date.now() <= 0) return ''
+  // v896：token 订阅（DeepRelay）的紧凑气泡里这一行叫「套餐时间」，与输入/输出两行组成三行小字。
+  if (apiModelIsTokenQuota(modelId)) return '套餐时间\u00A0\u00A0\u00A0' + apiPlanCountdownShortText(ms)
   return '套餐剩余 ' + apiPlanCountdownShortText(ms)
 }
 function bubbleIsModelMod(m) { return !!(m && m.modelId && m.modelId !== 'deepseek') }
@@ -18164,8 +18439,11 @@ function bubbleContentTokenMap(m) {
     map['model_id'] = curId
     map['model_balance'] = apiModelBalanceText(curId) || '--'
     map['model_today'] = apiModelTodayText(curId) || '--'
+    // v896：默认出厂气泡第三行的完整文案（既有厂商「今日已用 <金额>」不变；DeepRelay 改为说明大数字的口径）
+    map['model_today_line'] = apiModelTodayLine(curId)
     var cp = apiPlanOf(curId)
-    var level = (cp && cp.level) ? String(cp.level) : ''
+    // v896：失败的 plan 不再带旧快照的 level（见宿主 apiModelsPayload）—— 档位只从有效结果取
+    var level = (cp && cp.ok && cp.level) ? String(cp.level) : ''
     // 档位（如 GOAT）拼进模型名：一行就能看出「当前在跑哪个套餐档」
     map['model'] = apiCurrentModelName() + (level ? ' · ' + level : '')
     // v803：短名版本（Command Code（订阅） · GOAT → CC Goat），出厂气泡标题行用它，避免超出气泡宽度
@@ -18191,6 +18469,8 @@ function bubbleContentTokenMap(m) {
       map['model_plan_money'] = apiPlanMoneyOf(curId, 'all', 'both') || '--'
       map['model_plan_spent'] = apiPlanMoneyOf(curId, 'all', 'spent') || '--'
       map['model_plan_cap'] = apiPlanMoneyOf(curId, 'all', 'cap') || '--'
+      // v896：订阅各窗口剩余 token（月入/月出/周入/周出逐项列出；不同窗口/重置周期不相加）
+      map['model_plan_tokens'] = apiPlanTokenRemainListText(curId) || '--'
     } else {
       map['model_plan'] = '--'
       map['model_plan_win'] = '--'
@@ -18206,6 +18486,7 @@ function bubbleContentTokenMap(m) {
       map['model_plan_money'] = '--'
       map['model_plan_spent'] = '--'
       map['model_plan_cap'] = '--'
+      map['model_plan_tokens'] = '--'
     }
   } catch (err) {}
   // v816：上一轮对话的 token 明细 —— 任何模块（含纯文本模块、消耗气泡）都能用这些占位符。
@@ -18245,6 +18526,9 @@ function bubbleContentTokenMap(m) {
     map['plan_money'] = apiPlanMoneyOf(m.modelId, pwin, 'both') || '--'
     map['plan_spent'] = apiPlanMoneyOf(m.modelId, pwin, 'spent') || '--'
     map['plan_cap'] = apiPlanMoneyOf(m.modelId, pwin, 'cap') || '--'
+    // v896：token 订阅额度的剩余量（供 {plan_remain} / {plan_tokens} 使用）
+    map['plan_remain'] = apiPlanRemainText(m.modelId, pwin)
+    map['plan_tokens'] = map['plan_remain']
     return map
   }
   if (m.type === 'balance') {
@@ -18301,16 +18585,18 @@ function bubbleTplHelpItems(m) {
   // 所以气泡不用绑定固定模型，换模型后自动跟着变。
   add('model', '当前模型名（含套餐档位，如 Command Code · GOAT）')
   add('model_short', '当前模型提供商缩写（CmdC / DeepSeek / OG 等；标题行推荐用这个，不会超出气泡）')
-  add('model_balance', '当前模型的余额')
-  add('model_today', '当前模型今日已用')
+  add('model_balance', '当前模型的余额（DeepRelay 等 token 订阅厂商显示月入剩余 token 的整数 M，如 1610M）')
+  add('model_today', '当前模型今日已用（订阅制 token 额度厂商没有这个数 → 显示 —）')
+  add('model_today_line', '默认气泡第三行：既有厂商「今日已用 <金额>」；token 订阅厂商「月入剩余 tokens · 档位」')
   add('model_plan', '当前模型的订阅额度摘要（多窗口逐段、| 分隔）')
   add('model_plan_win', '同上，但不带套餐档位（标题行已写档位时用这个，一行放得下）')
-  add('model_plan_win1', '第一个额度窗口一行（如 `5h 2.9% · 1h25m`；无多窗口厂商时为整段摘要）')
-  add('model_plan_win2', '第二个额度窗口一行（如 `周 8.1% · 5d4h`；只有一个窗口时为空）')
-  add('model_plan_win3', '第三个额度窗口一行（如 DeepRelay 的 `周入 12.3% · 5d4h`；只有两个窗口时为空）')
-  add('model_plan_win4', '第四个额度窗口一行（如 DeepRelay 的 `周出 5.6% · 5d4h`；少于四个窗口时为空）')
+  add('model_plan_win1', '第一个额度窗口一行（如 `5h 2.9% · 1h25m`；DeepRelay 等 token 订阅为「输入 m · 月余量M w · 周余量M」；无多窗口厂商时为整段摘要）')
+  add('model_plan_win2', '第二个额度窗口一行（如 `周 8.1% · 5d4h`；DeepRelay 等 token 订阅为「输出 m · 月余量M w · 周余量M」；只有一个窗口时为空）')
+  add('model_plan_win3', '第三个额度窗口一行（如 OpenCode Go 的月窗口；DeepRelay 等 token 订阅已并入输入/输出两行，这里为空；只有两个窗口时也为空）')
+  add('model_plan_win4', '第四个额度窗口一行（少于四个窗口时为空；DeepRelay 等 token 订阅这里为空）')
+  add('model_plan_tokens', '订阅各窗口剩余 token 的完整明细（DeepRelay：月入 剩…/… · 月出 … · 周入 … · 周出 …；其它厂商为 --）')
   add('model_plan_stale', '接口查询失败时的提示（有上次成功结果时显示红色「(本次查询失败)」，正常时为空）');
-  add('model_plan_period', '套餐整体剩余时间（订阅周期；接口取不到时这一行不显示）')
+  add('model_plan_period', '套餐时间（订阅周期倒计时；DeepRelay 显示为 `套餐时间 23d14h`，其它厂商为 `套餐剩余 …`；接口取不到时这一行不显示）')
   add('model_plan_used', '当前模型订阅额度已用%')
   add('model_plan_left', '当前模型订阅额度剩余%')
   add('model_plan_reset', '当前模型订阅额度重置倒计时')
@@ -18344,6 +18630,7 @@ function bubbleTplHelpItems(m) {
     add('plan_money', '本窗口已花 / 上限金额（仅 used/cap 型厂商，如 Command Code；其余显示 --）')
     add('plan_spent', '本窗口已花金额（同上）')
     add('plan_cap', '本窗口上限金额（同上）')
+    add('plan_remain', '本窗口剩余 token 量（token 计量订阅额度，如 DeepRelay；其余显示 --）')
     return arr
   }
   if (m.type === 'balance') add('balance_ds', '总余额(充值金额+赠金)')
@@ -18870,6 +19157,21 @@ function bubbleRowsTo(parentEl, mods) {
       if (isFinite(mtv) && mtv > 0) row.style.marginTop = 'calc(var(--dshw-u) * ' + mtv + ')'
     }
     row.style.fontSize = 'calc(var(--dshw-u) * ' + bubbleModuleFontU(fSize) + ')'
+    // v896（用户要求）：报表右下角小字标注「(按官方计价)」需靠右 —— 文字层是居中的 flex column，
+    //   行要横跨整宽自己再右对齐（alignSelf:stretch + width:100%），单行不折行。
+    if (m.align === 'right') {
+      row.style.textAlign = 'right'
+      row.style.alignSelf = 'stretch'
+      row.style.width = '100%'
+      row.style.marginLeft = '0'
+      row.style.marginRight = '0'
+      row.style.maxWidth = 'none'
+      row.style.whiteSpace = 'nowrap'
+      // 兼容旧宿主/浏览器：旧 WebView 不认 align-self:stretch 时用左右 auto 外边距撑满；
+      //   若没撑满会退成「按文字宽度居中」而不是右对齐。滚动容器自身另给 padding-right。
+      row.style.boxSizing = 'border-box'
+      row.style.paddingRight = 'calc(var(--dshw-u) * 26)'
+    }
     // 加粗:普通模块 700;余额模块默认本就 800(重档),勾选加粗须用更重 900,避免“700 < 默认800”反而变细
     if (fBold) row.style.fontWeight = (m.type === 'balance') ? '900' : '700'
     else if (m.type === 'balance') row.style.fontWeight = '800'
@@ -18927,18 +19229,24 @@ function bubbleRowsTo(parentEl, mods) {
       blk.el.style.maxWidth = 'none'
       return
     }
+    // v896：右对齐口径说明（如费用右下角的「(按官方计价)」）必须保持整宽右对齐、单行显示；
+    //   不能走下面的超宽自动折行——那会把 width:100% 压成文字宽度，行退回居中。
+    if (blk.mod && blk.mod.align === 'right') {
+      blk.el.style.whiteSpace = 'nowrap'
+      blk.el.style.maxWidth = 'none'
+      return
+    }
     try {
-      var compFs = window.getComputedStyle ? parseFloat(window.getComputedStyle(blk.el).fontSize) : 0
-      var multNow = bubbleModuleFontU(blk.fSize)
-      // v846（用户反馈"安全区拉窄还是没折行"的**真正原因**）：
-      //   这里原本按**写死的 560u** 判定折行，而且会给每一行写**内联** white-space / maxWidth，
-      //   内联样式优先级高于 CSS ⇒ 安全区比 560u 窄时，文字照样不折（我前面加的那些 CSS 规则全被它盖掉）。
-      //   现在：**框用了内容限制范围时，折行上限 = 文字层自己的宽度（就是安全区宽度）**，
-      //   并按用户确认的"只在词间/标点处换行、不拆数字"来写内联样式（不加 anywhere/break-word）。
+      // v896（点击卡顿修复）：不再一上来就读 getComputedStyle + scrollWidth。实测（长页面 + CPU 节流）
+      //   maybeWrap 一项就占了点击后 60ms 长任务的绝大部分：每行一次强制整页样式/布局。
+      //   改成**先纯计算粗估**：按字号档位与文字量估宽，明显放得下就直接 nowrap（零布局读取）；
+      //   只有「粗估可能超宽」的行才读一次真实字号/宽度并按 560u 规则设折行。
+      var multNow = bubbleModuleFontU(blk.fSize) // 字号档位 → u 倍数（如 1→40u，15→97u，4→57u）
       var safePx = 0
       try {
-        if (parentEl && parentEl.clientWidth && parentEl.classList && parentEl.classList.contains('dshwv-textsafe')) {
-          safePx = parentEl.clientWidth
+        // 先只查类名（不读 clientWidth —— 那也会强制布局）；只有真的启用了安全区时才读宽度。
+        if (parentEl && parentEl.classList && parentEl.classList.contains('dshwv-textsafe')) {
+          safePx = parentEl.clientWidth || 0
         }
       } catch (err) {}
       if (safePx > 0) {
@@ -18951,6 +19259,31 @@ function bubbleRowsTo(parentEl, mods) {
         blk.el.style.wordBreak = ''
         return
       }
+      // 挂件最大 --dshw-base 625px、--dshw-u = base/1026/1.32 ≈ 0.4615px/u；取 0.5 作保守上界。
+      // 超宽判定的上限是 560u（与下面实测分支一致）；全角/汉字按 1em、半角按 0.6em 估宽。
+      // 行内若有底色/内边距或字体更宽，只会让结果偏保守；估宽不超过 560u 的行一定放得下。
+      var txt = String(blk.tx && blk.tx.textContent || '')
+      var estWEm = 0
+      for (var ei = 0; ei < txt.length; ei++) {
+        var ec = txt.charCodeAt(ei), eem
+        if (ec >= 0x2e80) eem = 1.0                              // 汉字/全角标点
+        else if (ec >= 48 && ec <= 57) eem = 0.62               // 数字
+        else if (ec === 109 || ec === 119) eem = 0.84            // m / w（较宽的半角小写）
+        else if (ec === 77 || ec === 87) eem = 0.80              // M / W
+        else if (ec >= 97 && ec <= 122) eem = 0.50               // 其它小写
+        else if (ec >= 65 && ec <= 90) eem = 0.60                // 其它大写
+        else if (ec === 32 || ec === 160) eem = 0.30             // 普通/不换行空格
+        else eem = 0.30                                          // 标点（· : 等）
+        estWEm += eem
+      }
+      // 行宽上限恒为 560u；实际字号 = u × multNow ⇒ 估宽（em × multNow，单位 u）。估宽已按偏宽字重取值
+      //   （实测默认字体下略偏保守），≤ 560u 的直接 nowrap，零布局读取；默认气泡各行都落在这里。
+      if (estWEm * multNow <= 560) {
+        blk.el.style.whiteSpace = 'nowrap'
+        return
+      }
+      // 粗估可能超宽（少见的超长行）：才做实测判定，保持原折行行为。
+      var compFs = window.getComputedStyle ? parseFloat(window.getComputedStyle(blk.el).fontSize) : 0
       var capPx = (compFs && multNow) ? 560 * compFs / multNow : 0
       if (capPx > 0 && blk.el.scrollWidth > capPx + 2) {
         blk.el.style.maxWidth = capPx + 'px'
@@ -18991,6 +19324,9 @@ function bubbleRowsTo(parentEl, mods) {
   var groups = bubbleRowsOf(mods)
   var rows = 0
   var imgDone = false
+  // v896（点击卡顿修复）：待做超宽判定的单模块行。老实现每追加一行就 maybeWrap 一次（读
+  //   getComputedStyle/scrollWidth ⇒ 强制整页布局），8 行 = 8 次串行强制布局；改成全部挂完再统一测。
+  var wrapPending = []
   for (var g = 0; g < groups.length; g++) {
     var grp = groups[g]
     if (!grp || !grp.length) continue
@@ -19042,7 +19378,9 @@ function bubbleRowsTo(parentEl, mods) {
         parentEl.appendChild(blk1.el)
         enableLinkRun(blk1)
         registerIfCountdown(blk1)
-        maybeWrap(blk1)
+        // v896（点击卡顿修复）：maybeWrap 旧实现读 getComputedStyle/scrollWidth 会触发布局；先记下待测块，
+        //   全部挂完 DOM 后统一处理一次（现在 maybeWrap 多数行纯计算，不再强制布局）。
+        wrapPending.push(blk1)
         rows++
         continue
       }
@@ -19096,6 +19434,8 @@ function bubbleRowsTo(parentEl, mods) {
       rows++
     }
   }
+  // v896：所有行都已在 DOM 里，再统一做一次超宽判定（最多一次强制布局，而不是每行一次）。
+  for (var wp = 0; wp < wrapPending.length; wp++) maybeWrap(wrapPending[wp])
 }
 // 当前泡泡正在显示的模块列表(供场景切换时记录;显示期间不再即时整泡重绘,
 // 避免用户观看时内容被刷新打断——更新统一在“泡泡消失→下一次显示”的渲染采用最新 state)
@@ -22908,6 +23248,8 @@ function pollLastTurn() {
             provider: typeof d.provider === 'string' ? d.provider : '',
             // v893：本轮数字是否含子智能体开销（老宿主没有该字段 ⇒ 不显示那一行）
             inclSub: d.inclSub === true,
+            // v896：本轮金额是否按 DeepSeek 官方价目（老宿主没有该字段 ⇒ 不显示小字标注）
+            officialPrice: d.officialPrice === true,
           }
         } else {
           lastTurnCostMeta = null

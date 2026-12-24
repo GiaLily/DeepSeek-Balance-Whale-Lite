@@ -1,6 +1,6 @@
 {
   "name": "dsh-whale-widget-lite",
-  "version": "0.4.2-lite.19",
+  "version": "0.4.2-lite.20",
   "description": "DSH Web 界面右下角的余额小鲸鱼挂件 Lite（fork 自 dsh-whale-widget）：只保留经过验证的四家提供商（DeepSeek 官方 / Command Code / OpenCode Go / DeepRelay），其余厂商模板不下发到 UI；保留上游全部小鲸鱼互动、气泡版式与音效",
   "keywords": [
     "dsh",
@@ -38,7 +38,7 @@
     }
   },
   "engines": {
-    "dsh": "0.2.0-rc.2 || 0.2.1-rc.2"
+    "dsh": ">=0.3.0-rc.3 <0.4.0"
   },
   "license": "MIT"
 }
