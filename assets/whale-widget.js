@@ -17745,9 +17745,18 @@ function bubbleRenderCostMods(amount) {
   }
   // v896（用户要求）：所有供应商的 DeepSeek 模型，轮末花费都只按 DeepSeek 官方人民币价目与官方峰谷
   //   （北京时间工作日 09–12、14–18 为峰，周末/法定节假日全谷）估算，不看各供应商自己的峰谷定价；
-  //   在费用右下角加一行小字说明口径（老宿主没有 officialPrice 字段 ⇒ 不显示）。
-  if (meta.officialPrice === true) {
-    mods.push({ type: 'text', text: '(按官方计价)', size: 1, color: '#9fb0d9', align: 'right' })
+  //   在金额正下方加一行小字说明口径（老宿主没有 officialPrice 字段 ⇒ 不显示）。
+  //   字号保持 size:1（与旧右下角标注同一档），默认居中排列；运行时追加，不写入用户模板。
+  if (meta.officialPrice === true && meta.showCost !== false) {
+    var officialNote = { type: 'text', text: '(按官方计价)', size: 1, color: '#9fb0d9' }
+    // 插在金额模块（模板里含 {cost} 的那一行）的正后方：默认模板即「上一轮对话消耗: / ¥0.67 / (按官方计价) / 输入…」
+    var costAt = -1
+    for (var ci = 0; ci < lines.length; ci++) {
+      var cm = lines[ci] || {}
+      if (/\{cost\}/.test(String(cm.tpl || cm.text || ''))) { costAt = ci; break }
+    }
+    if (costAt >= 0 && costAt + 1 <= mods.length) mods.splice(costAt + 1, 0, officialNote)
+    else mods.push(officialNote)
   }
   bubbleRenderModules(mods)
 }
@@ -19157,21 +19166,6 @@ function bubbleRowsTo(parentEl, mods) {
       if (isFinite(mtv) && mtv > 0) row.style.marginTop = 'calc(var(--dshw-u) * ' + mtv + ')'
     }
     row.style.fontSize = 'calc(var(--dshw-u) * ' + bubbleModuleFontU(fSize) + ')'
-    // v896（用户要求）：报表右下角小字标注「(按官方计价)」需靠右 —— 文字层是居中的 flex column，
-    //   行要横跨整宽自己再右对齐（alignSelf:stretch + width:100%），单行不折行。
-    if (m.align === 'right') {
-      row.style.textAlign = 'right'
-      row.style.alignSelf = 'stretch'
-      row.style.width = '100%'
-      row.style.marginLeft = '0'
-      row.style.marginRight = '0'
-      row.style.maxWidth = 'none'
-      row.style.whiteSpace = 'nowrap'
-      // 兼容旧宿主/浏览器：旧 WebView 不认 align-self:stretch 时用左右 auto 外边距撑满；
-      //   若没撑满会退成「按文字宽度居中」而不是右对齐。滚动容器自身另给 padding-right。
-      row.style.boxSizing = 'border-box'
-      row.style.paddingRight = 'calc(var(--dshw-u) * 26)'
-    }
     // 加粗:普通模块 700;余额模块默认本就 800(重档),勾选加粗须用更重 900,避免“700 < 默认800”反而变细
     if (fBold) row.style.fontWeight = (m.type === 'balance') ? '900' : '700'
     else if (m.type === 'balance') row.style.fontWeight = '800'
@@ -19225,13 +19219,6 @@ function bubbleRowsTo(parentEl, mods) {
     if (!blk || blk.peak) return
     // v807：标了 nowrap 的模块（标题行）不参与自动折行判定
     if (blk.mod && blk.mod.nowrap) {
-      blk.el.style.whiteSpace = 'nowrap'
-      blk.el.style.maxWidth = 'none'
-      return
-    }
-    // v896：右对齐口径说明（如费用右下角的「(按官方计价)」）必须保持整宽右对齐、单行显示；
-    //   不能走下面的超宽自动折行——那会把 width:100% 压成文字宽度，行退回居中。
-    if (blk.mod && blk.mod.align === 'right') {
       blk.el.style.whiteSpace = 'nowrap'
       blk.el.style.maxWidth = 'none'
       return

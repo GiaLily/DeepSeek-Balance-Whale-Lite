@@ -15,7 +15,7 @@
 | 改动 | 说明 |
 |---|---|
 | **新增 Command Code（GOAT 套餐）支持** | 上游没有这个厂商。本 fork 新增模板：`/alpha/billing/credits` 取美元余额（`monthlyCredits` + `purchasedCredits` + `freeCredits` 求和）与 5h / 周窗口 `used/cap`；`/alpha/billing/subscriptions` 取套餐档位（GOAT / Go / Pro / Max / Team）。点击气泡显示美元余额与 5h / 周已用%；轮末气泡自 v896 起对 DeepSeek 模型按官方人民币计价（此前为美元） |
-| **轮末费用统一按 DeepSeek 官方人民币计价（v896）** | 所有供应商的 DeepSeek 模型（`deepseek-v4.1-flash` / `deepseek-v4-flash` / `deepseek-flash` 及旧别名、`deepseek-v4-pro`）在「上一轮对话消耗」里都只按 DeepSeek 官方**人民币**价目估算，**峰谷也只看 DeepSeek 官方时段**（北京时间工作日 09–12、14–18 为峰；其余时段、周末与法定节假日全天谷价），完全不考虑各供应商自己的峰谷定价或自定义单价——用来衡量「这些 token 按官方价要花多少钱、订阅省了多少」；输入 / 输出 / 缓存命中 token 仍按实际 usage 统计。宿主已不再保留任何厂商自己的轮末美元价目（CmdC / OpenCode Go 的 USD 表、DeepRelay 的 USD 表全部删除）。只在**整轮**（含并入的子智能体）全部由官方口径计价时，在费用右下角用小字标注 `(按官方计价)`；含非 DeepSeek 模型（自定义价或隐藏金额）的轮次不标注 |
+| **轮末费用统一按 DeepSeek 官方人民币计价（v896）** | 所有供应商的 DeepSeek 模型（`deepseek-v4.1-flash` / `deepseek-v4-flash` / `deepseek-flash` 及旧别名、`deepseek-v4-pro`）在「上一轮对话消耗」里都只按 DeepSeek 官方**人民币**价目估算，**峰谷也只看 DeepSeek 官方时段**（北京时间工作日 09–12、14–18 为峰；其余时段、周末与法定节假日全天谷价），完全不考虑各供应商自己的峰谷定价或自定义单价——用来衡量「这些 token 按官方价要花多少钱、订阅省了多少」；输入 / 输出 / 缓存命中 token 仍按实际 usage 统计。宿主已不再保留任何厂商自己的轮末美元价目（CmdC / OpenCode Go 的 USD 表、DeepRelay 的 USD 表全部删除）。只在**整轮**（含并入的子智能体）全部由官方口径计价时，在**金额正下方居中**用小字标注 `(按官方计价)`（与下方 token 行同为小字档，字号不变）；含非 DeepSeek 模型（自定义价或隐藏金额）的轮次不标注 |
 | **DeepRelay 订阅余额适配（v896，取代 v895 的美元估算）** | 点击小鲸鱼主动查询时，从 `GET https://api.deeprelay.ai/v1/billing/subscription` 读取当前订阅套餐（如 Plus，4.99 美元/月）的**加权 token 余量**：自动识别 `DEEPRELAY_API_KEY`，无需手动添加模型；气泡大数字显示月入剩余量（整数 `M`，如 `1610M`），下方三行紧凑小字只显示**余量**（单位统一为整数 `M`，四舍五入）：`输入   m · 1678M   w · 398M`（月输入 / 周输入剩余）、`输出   m · 242M   w · 56M`（月输出 / 周输出剩余）、`套餐时间   23d13h`（订阅周期倒计时）。不再逐窗铺开上限与已用%，界面更清爽。API 无法返回订阅状态或完整用量时如实显示「无法获取」，不拿套餐上限或旧快照冒充剩余。预付费钱包 `/v1/billing/balance` 不是订阅额度，不使用 |
 | 既有厂商保持不变 | DeepSeek 官方余额、Command Code 的美元余额 + 5h / 周百分比窗口、OpenCode Go 的三个百分比窗口与「今日已用」继续按厂商接口原样显示；它们的轮末金额也改按上面的官方人民币口径（DeepSeek 模型只认官方价目与官方峰谷；原 CmdC / OpenCode Go / DeepRelay 自己的美元价目与 DeepRelay 自有峰谷判定均已删除），非 DeepSeek 模型仍按各自原逻辑（订阅网关上不显示金额、不记花费，token 照记） |
 | 轮末气泡按厂商裁剪 | 官方 DeepSeek 与 OpenCode Go 不再显示「今日已用」，只显示本轮消耗、输入 / 输出、缓存命中率；CmdC 只显示本轮金额 + 5h 已用 / 剩余（以上为金额口径；v896 起 DeepSeek 家族一律改为官方人民币计价，CmdC 上的非 DeepSeek 模型仍不显示金额） |
@@ -86,7 +86,7 @@ DeepRelay 是 OpenAI 兼容的第三方模型聚合服务（`https://api.deeprel
 
   四个原始窗口的「上限 / 已用% / 重置倒计时」仍可在设置面板里的「查看」只读卡片看到（那里沿用亿/万口径的「剩…/上限」）。`m` = 月（month），`w` = 周（week）；四者是彼此独立的加权 token 配额，不跨窗口相加。取不到余量的窗口如实显示 `--`（不会显示成 `0M`）。
 - **取不到时如实提示**：`subscribed !== true`（未订阅 / 字段缺失）、接口不返回完整 `usage`（防止把未计量当成 0 或把 `quota` 上限当成剩余）、HTTP 401/403（key 缺 `billing:read` 权限或无效）、网络错误或未配置 key 时，气泡显示「无法获取订阅套餐余量」及原因，不显示过期快照或臆造的余量。`/v1/billing/balance` 是按量预付费钱包，**不是**订阅套餐余量，本插件不使用它。
-- **轮末「上一轮对话消耗」**：DeepRelay 上的 DeepSeek 模型（`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`deepseek-v4-pro` 等）统一按 DeepSeek 官方人民币峰谷价估算并标注 `(按官方计价)`：时段判定用的是 DeepSeek 官方规则（含周末与法定节假日谷价），**不是** DeepRelay 自己的峰谷时段，也不是它的美元价；v895 的 DeepRelay 美元价目（USD × 7.2）已移除。DeepRelay 上的 Kimi / GLM 等非 DeepSeek 模型仍不显示金额、不计入花费（token 照常统计）。轮末金额是官方价目估算，与厂商订阅加权 token 余量是两个口径，互不相加。
+- **轮末「上一轮对话消耗」**：DeepRelay 上的 DeepSeek 模型（`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`deepseek-v4-pro` 等）统一按 DeepSeek 官方人民币峰谷价估算并标注 `(按官方计价)`（标注显示在金额正下方居中，字号与 token 小字同一档）：时段判定用的是 DeepSeek 官方规则（含周末与法定节假日谷价），**不是** DeepRelay 自己的峰谷时段，也不是它的美元价；v895 的 DeepRelay 美元价目（USD × 7.2）已移除。DeepRelay 上的 Kimi / GLM 等非 DeepSeek 模型仍不显示金额、不计入花费（token 照常统计）。轮末金额是官方价目估算，与厂商订阅加权 token 余量是两个口径，互不相加。
 
 ## 支持的 DSH 版本
 
@@ -99,7 +99,7 @@ DeepRelay 是 OpenAI 兼容的第三方模型聚合服务（`https://api.deeprel
 
 - 上游基线：`v0.4.2`（commit `5247dd6`）
 - 同步上游：仓库保留 `upstream` remote 指向原仓库；上游发版后 rebase 到最新 tag，冲突集中在 `package.json` / `README` / `PROVENANCE.md` / `lib/index.js` / `assets/whale-widget.js` 五处。
-- `0.4.2-lite.20`：**轮末统一官方人民币计价 + DeepRelay 订阅余量**（v896）—— 所有供应商的 DeepSeek 模型只按 DeepSeek 官方价目与官方峰谷（不看各厂商峰谷定价）以人民币显示并标注 `(按官方计价)`；点击小鲸鱼显示 DeepRelay 当前订阅四个加权 token 窗口的余量，大数字与三行小字统一用整数 `M`（四舍五入；大数字为月入余量如 `1610M`，小字为 `输入 m/w`、`输出 m/w`、`套餐时间`），取不到时如实提示「无法获取」。点击流畅度沿 v894 的让出点击帧方案并进一步优化：气泡打开时不再逐行强制整页布局（改为估宽 + 挂完 DOM 后统一处理），入场动画期间后台刷新回来只记待重绘、不中途重建行。既有厂商的点击余额方式不变。
+- `0.4.2-lite.20`：**轮末统一官方人民币计价 + DeepRelay 订阅余量**（v896）—— 所有供应商的 DeepSeek 模型只按 DeepSeek 官方价目与官方峰谷（不看各厂商峰谷定价）以人民币显示并标注 `(按官方计价)`；点击小鲸鱼显示 DeepRelay 当前订阅四个加权 token 窗口的余量，大数字与三行小字统一用整数 `M`（四舍五入；大数字为月入余量如 `1610M`，小字为 `输入 m/w`、`输出 m/w`、`套餐时间`），取不到时如实提示「无法获取」。轮末 `(按官方计价)` 标注改为位于**金额正下方居中**（字号与颜色保持原样：`size: 1`、`#9fb0d9`）。点击流畅度沿 v894 的让出点击帧方案并进一步优化：气泡打开时不再逐行强制整页布局（改为估宽 + 挂完 DOM 后统一处理），入场动画期间后台刷新回来只记待重绘、不中途重建行。既有厂商的点击余额方式不变。
 - `0.4.2-lite.19`：**DeepRelay 提供商支持**（v895）—— 订阅额度四窗口（月入 / 月出 / 周入 / 周出）、峰谷价目、按 `source.provider=deeprelay` 识别并入账（其轮末美元估算已由 v896 取代）。
 - `0.4.2-lite.18`：点击鲸鱼不再「卡在压扁状态」——气泡渲染与取数让出点击帧，回弹动画立即起跑，气泡晚一帧出现（v894）。
 - `0.4.2-lite.17`：轮末消耗气泡**并入子智能体开销**（金额与 token 都加总），该轮有子智能体时末尾多一行 `（含子智能体）`（v893）。
