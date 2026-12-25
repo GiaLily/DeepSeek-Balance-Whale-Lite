@@ -4735,8 +4735,23 @@ function apiCanAdjustBalance(model) {
 function apiTodayCur(m) {
   return String((m && (m.todayUsageCurrency || m.currency)) || 'CNY').toUpperCase() || 'CNY'
 }
+// v897：点击气泡的大字前缀只改 DeepSeek 官方与 DeepRelay；CmdC / OpenCode Go 等其他厂商保持旧格式。
+function apiModelIsDeepRelay(modelId) {
+  try {
+    var m = apiModelById(modelId)
+    if (!m) return false
+    var pv = String(m.provider || '').toLowerCase()
+    return pv === 'deeprelay' || pv.indexOf('deeprelay') >= 0 || pv.indexOf('deep-relay') >= 0
+  } catch (err) { return false }
+}
+function apiModelIsOfficialDeepSeek(modelId) {
+  try {
+    var m = apiModelById(modelId)
+    return !!(m && m.builtin === true && String(m.provider || '').toLowerCase() === 'deepseek')
+  } catch (err) { return false }
+}
 // v896：纯 token 计量的订阅额度厂商（DeepRelay）没有「今日花费」这个数 —— 气泡大数字显示
-//   订阅剩余 token，小字显示口径说明；既有厂商（DeepSeek/CmdC/OpenCode Go）完全不受影响。
+//   订阅剩余 token；既有厂商（DeepSeek/CmdC/OpenCode Go）完全不受影响。
 function apiModelIsTokenQuota(modelId) {
   try {
     var m = apiModelById(modelId)
@@ -17850,16 +17865,40 @@ function apiModelBalanceInfo(modelId) {
   if (!m) return null
   return { name: m.name, balance: m.balance, today: m.todayUsage, currency: m.currency, todayCurrency: apiTodayCur(m), mode: m.balanceMode || (m.hasBalanceApi === false ? 'events' : 'api') }
 }
+// v897：金钱余额的大字文案（仅 DeepSeek 官方 / DeepRelay 的金钱口径使用，其他厂商仍走 apiFmtMoney）。
+function apiModelPrefixedBalanceText(v, cur) {
+  if (v === null || v === undefined || v === '') return '--'
+  var n = Number(v)
+  if (!isFinite(n)) return '--'
+  var c = String(cur || '').toUpperCase()
+  if (c === 'CNY') return '余额：￥' + n.toFixed(2)
+  if (c === 'USD') return '余额：$' + n.toFixed(2)
+  return '余额：' + apiFmtMoney(n, c)
+}
+// v897：宿主为该 DeepRelay 条目提供了可用的金钱余额时，返回「余额：…」；否则空串。
+function apiModelRelayMoneyText(modelId) {
+  if (!apiModelIsDeepRelay(modelId)) return ''
+  var i = apiModelBalanceInfo(modelId)
+  if (!i) return ''
+  var txt = apiModelPrefixedBalanceText(i.balance, i.currency)
+  return txt === '--' ? '' : txt
+}
 function apiModelBalanceText(modelId) {
   var i = apiModelBalanceInfo(modelId)
   if (!i) return '--'
-  if (i.balance === null || i.balance === undefined) {
-    // v896：没有金钱余额接口、但有 token 订阅额度的厂商（DeepRelay）：大数字显示
-    //   主窗口（月入）的剩余 token 量，单位取整数 M（四舍五入，如 16.1亿 → 1610M）；取不到才退回「—」，不显示 0。
+  var relay = apiModelIsDeepRelay(modelId)
+  if (relay) {
+    // v897：按 token 计量的订阅套餐（Plus 等）大字为「余量：1500M」，仍取月入剩余量的整数 M；
+    //   没有 token 余量但宿主提供了金钱余额时，按「余额：￥XX / $XX」显示。
     var tr = apiPlanPrimaryRemainText(modelId)
-    if (tr !== null && tr !== '') return tr
+    if (tr !== null && tr !== '') return '余量：' + tr
+    var money = apiModelRelayMoneyText(modelId)
+    if (money) return money
     return '—'
   }
+  if (i.balance === null || i.balance === undefined) return '—'
+  // v897：DeepSeek 官方金钱余额加大字前缀；其他已适配厂商（CmdC / OpenCode Go）格式不变。
+  if (apiModelIsOfficialDeepSeek(modelId)) return apiModelPrefixedBalanceText(i.balance, i.currency)
   return apiFmtMoney(i.balance, i.currency)
 }
 function apiModelTodayText(modelId) {
@@ -17873,7 +17912,9 @@ function apiModelTodayText(modelId) {
 }
 // v896：默认点击气泡的第三行。既有厂商逐字不变（仍是「今日已用 <金额>」）；
 //   token 订阅额度厂商改为说明大数字是什么（月入剩余 tokens + 档位）。
+// v897：DeepRelay 的大字已自带「余量：/余额：」口径，不再显示这行副标题（读取中/失败也交给下面的余量行提示）。
 function apiModelTodayLine(modelId) {
+  if (apiModelIsDeepRelay(modelId)) return ''
   if (apiModelIsTokenQuota(modelId)) {
     var p = apiPlanOf(modelId)
     if (!p) return '订阅套餐余量读取中…'
@@ -18152,8 +18193,9 @@ function apiPlanMText(w) {
   var r = apiPlanWinRemain(w)
   return r === null ? '--' : (Math.round(r / 1000000) + 'M')
 }
-// 一组（月 + 周）余量：`m · 1647M   w · 397M`；按月/周各自的 key 取，不把四个额度相加。
-function apiPlanTokenPairText(modelId, monthKey, weekKey) {
+// 一组（周 + 月）余量：`w · 397M   m · 1647M`；DeepRelay 月套餐先显示周余额（更快重置），
+//   再显示月余额；按各自的 key 取，不把四个额度相加。
+function apiPlanTokenPairText(modelId, weekKey, monthKey) {
   var list = apiPlanWinList(modelId) || []
   var mw = null, ww = null
   for (var i = 0; i < list.length; i++) {
@@ -18163,13 +18205,13 @@ function apiPlanTokenPairText(modelId, monthKey, weekKey) {
     if (w.key === weekKey) ww = w
   }
   // 固定用不换行空格隔开列，避免 HTML 折叠普通空格后挤成一团
-  return 'm · ' + apiPlanMText(mw) + '\u00A0\u00A0\u00A0w · ' + apiPlanMText(ww)
+  return 'w · ' + apiPlanMText(ww) + '\u00A0\u00A0\u00A0m · ' + apiPlanMText(mw)
 }
 function apiPlanTokenInputLine(modelId) {
-  return '输入\u00A0\u00A0\u00A0' + apiPlanTokenPairText(modelId, 'month_in', 'week_in')
+  return '输入\u00A0\u00A0\u00A0' + apiPlanTokenPairText(modelId, 'week_in', 'month_in')
 }
 function apiPlanTokenOutputLine(modelId) {
-  return '输出\u00A0\u00A0\u00A0' + apiPlanTokenPairText(modelId, 'month_out', 'week_out')
+  return '输出\u00A0\u00A0\u00A0' + apiPlanTokenPairText(modelId, 'week_out', 'month_out')
 }
 // 占位符 {plan_remain} / {plan_tokens} 的取值：按模块选的窗口给出剩余 token 文本；
 //   非 token 厂商（金额/百分比窗口）给 '--'；查询失败如实给「无法获取」。
@@ -18386,6 +18428,8 @@ function apiPlanSummary(modelId, dropLevel) {
 // 为什么不让气泡自己换行：`|` 分隔的长串在窄气泡里会在任意空格处断行，断得难看；
 // 交给调用方按窗口分模块，行高与对齐才可控。
 function apiPlanWinLine(modelId, idx) {
+  // v897：DeepRelay 的金钱余额卡片没有 token 余量行，不把「读取中/无法获取套餐余量」叠在余额下面。
+  if (apiModelRelayMoneyText(modelId) !== '' && !apiPlanWinList(modelId)) return ''
   var p = apiPlanOf(modelId)
   if (!p) return idx === 0 ? '读取中…' : ''
   if (!p.ok) {
@@ -18396,7 +18440,7 @@ function apiPlanWinLine(modelId, idx) {
   }
   if (!p.windows || !p.windows.length) return idx === 0 ? apiPlanSummary(modelId, true) : ''
   // v896：DeepSeek Flash 订阅额度（DeepRelay）——点击气泡只留三行紧凑信息：
-  //   第 1 行「输入」的月/周余量、第 2 行「输出」的月/周余量（余量单位为整数 M）；
+  //   第 1 行「输入」、第 2 行「输出」的周/月余量（余量单位为整数 M；v897 起周余额在前）；
   //   第 3 行套餐时间由 {model_plan_period} 输出。四个原始窗口不再逐窗铺开，也不再显示上限与已用%。
   //   既有厂商（CmdC 金额窗口 / OpenCode Go 百分比窗口）保持原样。
   if (apiModelIsTokenQuota(modelId)) {
@@ -18464,7 +18508,8 @@ function bubbleContentTokenMap(m) {
       // v804：标题行已经写了档位（CC Goat），额度行不再重复 ⇒ 一行放得下，不撑破气泡
       map['model_plan_win'] = apiPlanSummary(curId, true)
       // v805：按窗口拆行，气泡里一行一个窗口，不再被 `|` 串成一条长龙
-      map['model_plan_win1'] = apiPlanWinLine(curId, 0) || '--'
+      // v897：DeepRelay 的金钱余额卡片没有 token 余量行，不把空的 win1 回退成 `--`。
+      map['model_plan_win1'] = apiPlanWinLine(curId, 0) || (apiModelRelayMoneyText(curId) ? '' : '--')
       map['model_plan_win2'] = apiPlanWinLine(curId, 1) || ''
       // v895：四个窗口的厂商（DeepRelay：月入/月出/周入/周出）需要第 3、4 个窗口占位符
       map['model_plan_win3'] = apiPlanWinLine(curId, 2) || ''
@@ -18594,13 +18639,13 @@ function bubbleTplHelpItems(m) {
   // 所以气泡不用绑定固定模型，换模型后自动跟着变。
   add('model', '当前模型名（含套餐档位，如 Command Code · GOAT）')
   add('model_short', '当前模型提供商缩写（CmdC / DeepSeek / OG 等；标题行推荐用这个，不会超出气泡）')
-  add('model_balance', '当前模型的余额（DeepRelay 等 token 订阅厂商显示月入剩余 token 的整数 M，如 1610M）')
+  add('model_balance', '当前模型的余额大字（DeepSeek 官方：`余额：￥12.34` / `余额：$12.34`；DeepRelay token 套餐：`余量：1500M`，金钱余额：`余额：￥12.34` / `余额：$12.34`；这些带前缀的大字保持单行；其他厂商沿用原格式）')
   add('model_today', '当前模型今日已用（订阅制 token 额度厂商没有这个数 → 显示 —）')
-  add('model_today_line', '默认气泡第三行：既有厂商「今日已用 <金额>」；token 订阅厂商「月入剩余 tokens · 档位」')
+  add('model_today_line', '默认气泡第三行：既有厂商「今日已用 <金额>」；DeepRelay 不显示这一行；其他 token 订阅厂商仍为「月入剩余 tokens · 档位」')
   add('model_plan', '当前模型的订阅额度摘要（多窗口逐段、| 分隔）')
   add('model_plan_win', '同上，但不带套餐档位（标题行已写档位时用这个，一行放得下）')
-  add('model_plan_win1', '第一个额度窗口一行（如 `5h 2.9% · 1h25m`；DeepRelay 等 token 订阅为「输入 m · 月余量M w · 周余量M」；无多窗口厂商时为整段摘要）')
-  add('model_plan_win2', '第二个额度窗口一行（如 `周 8.1% · 5d4h`；DeepRelay 等 token 订阅为「输出 m · 月余量M w · 周余量M」；只有一个窗口时为空）')
+  add('model_plan_win1', '第一个额度窗口一行（如 `5h 2.9% · 1h25m`；DeepRelay 等 token 订阅为「输入 w · 周余量M m · 月余量M」，周余额在前；无多窗口厂商时为整段摘要）')
+  add('model_plan_win2', '第二个额度窗口一行（如 `周 8.1% · 5d4h`；DeepRelay 等 token 订阅为「输出 w · 周余量M m · 月余量M」，周余额在前；只有一个窗口时为空）')
   add('model_plan_win3', '第三个额度窗口一行（如 OpenCode Go 的月窗口；DeepRelay 等 token 订阅已并入输入/输出两行，这里为空；只有两个窗口时也为空）')
   add('model_plan_win4', '第四个额度窗口一行（少于四个窗口时为空；DeepRelay 等 token 订阅这里为空）')
   add('model_plan_tokens', '订阅各窗口剩余 token 的完整明细（DeepRelay：月入 剩…/… · 月出 … · 周入 … · 周出 …；其它厂商为 --）')
@@ -19150,13 +19195,15 @@ function bubbleRowsTo(parentEl, mods) {
       row.appendChild(tx)
     }
     tx.textContent = String(rowContent.txt)
-    // 峰谷/时段倒计时块不受自动换行影响:保持单行显示
+    // v897：带「余量：/余额：」前缀的大字比旧格式宽，不能在冒号或币种后折成两行。
+    var prefixedBalanceNoWrap = m.type === 'balance' && /^(?:余量：|余额：)/.test(String(rowContent.txt || ''))
+    // 峰谷/时段倒计时段块不受自动换行影响:保持单行显示
     if (m.type === 'peak' || m.type === 'nextpeak') {
       row.style.whiteSpace = 'nowrap'
       row.style.maxWidth = 'none'
     }
     // v807：显式要求不换行的模块（气泡标题行等），永远不在中间折行
-    if (m.nowrap) {
+    if (m.nowrap || prefixedBalanceNoWrap) {
       row.style.whiteSpace = 'nowrap'
       row.style.maxWidth = 'none'
     }
@@ -19211,14 +19258,14 @@ function bubbleRowsTo(parentEl, mods) {
         row.style.background = effBg
       }
     }
-    return { el: row, tx: tx, fSize: fSize, mod: m, peak: (m.type === 'peak' || m.type === 'nextpeak'), bg: needBg, curPeak: curPeak }
+    return { el: row, tx: tx, fSize: fSize, mod: m, peak: (m.type === 'peak' || m.type === 'nextpeak'), bg: needBg, curPeak: curPeak, nowrap: !!(m.nowrap || prefixedBalanceNoWrap) }
   }
   // 超宽判定(与旧版一致):先单行渲染,测量实际超出泡泡内宽(560u)才允许该块内折行——
   // 预览与真实共用此逻辑,保证两者一致
   function maybeWrap(blk) {
     if (!blk || blk.peak) return
-    // v807：标了 nowrap 的模块（标题行）不参与自动折行判定
-    if (blk.mod && blk.mod.nowrap) {
+    // v807：标了 nowrap 的模块（标题行）不参与自动折行判定；v897 带前缀的余额大字同样保持单行
+    if (blk.nowrap || (blk.mod && blk.mod.nowrap)) {
       blk.el.style.whiteSpace = 'nowrap'
       blk.el.style.maxWidth = 'none'
       return
